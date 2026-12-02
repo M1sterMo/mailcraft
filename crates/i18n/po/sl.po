@@ -28021,7 +28021,7 @@ msgid "there are too many calendars to make one for this file"
 msgstr "koledarjev je preveč, da bi za to datoteko ustvarili novega"
 
 #. what a command says
-#: crates/engine/src/cmd/category.rs
+#: crates/engine/src/cmd/category.rs crates/model/src/mailbox.rs
 #, fuzzy
 msgid "there are too many categories"
 msgstr "kategorij je preveč"

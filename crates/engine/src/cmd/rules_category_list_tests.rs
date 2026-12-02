@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: MailCraft contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! A category a rule puts on mail joins the list its mail uses, as one put on by hand does
-//! (#2171): a new name in grey, a name the list has in the list's spelling, nothing twice.
+//! (#2171): a new name in grey, a name the list has in the list's spelling, nothing twice; the
+//! list is the one of the account the mail, and each copy of it, ends up in.
 
 use mailcraft_model::{Address, Category, FolderKind, GREY_CATEGORY, Id, Message, Rgb};
 use serde_json::{Value, json};
@@ -11,7 +12,9 @@ use crate::Session;
 /// Wednesday 2026-10-14 16:00 UTC.
 const NOW: i64 = 1_791_993_600;
 const ME: &str = "me@example.org";
+const OTHER: &str = "other@example.org";
 const RED: Rgb = Rgb(0xD1, 0x3B, 0x3B);
+const WINE: Rgb = Rgb(0x5A, 0x00, 0x1E);
 
 /// A session with an account of this computer, which uses the shared list, and its Inbox with
 /// two messages about a report.
@@ -31,27 +34,57 @@ fn session() -> (Session, Id, [Id; 2]) {
     (s, inbox, ids)
 }
 
-/// A rule of this computer that puts `name` on every message about a report, run over `inbox`.
-fn rule_puts(s: &mut Session, inbox: Id, name: &str) -> Value {
+/// A second account, with a list of its own holding `own`, and its Inbox.
+fn other_account(s: &mut Session, own: Vec<Category>) -> (Id, Id) {
+    let account = s.run("account.add", &json!({"email": OTHER})).unwrap()["id"].as_u64().unwrap();
+    s.mailbox.account_categories.insert(account, own);
+    (account, s.mailbox.folder_of_kind(account, FolderKind::Inbox).unwrap())
+}
+
+/// A rule of this computer that puts `name` on every message about a report (and does `then`
+/// too), run over `inbox`.
+fn rule_does(s: &mut Session, inbox: Id, name: &str, then: &[Value]) -> Value {
+    let account = s.mailbox.folder(inbox).unwrap().account;
+    let actions: Vec<Value> = std::iter::once(json!({"type": "categorize", "value": name})).chain(then.iter().cloned()).collect();
     let rule = json!({
         "name": "Reports",
         "conditions": [{"type": "subjectContains", "value": "report"}],
-        "actions": [{"type": "categorize", "value": name}],
+        "actions": actions,
+        "account": account,
         "server": false,
     });
     s.run("rules.add", &rule).unwrap();
     s.run("rules.run", &json!({"folder": inbox})).unwrap()
 }
 
-/// The list as `category.list` gives it: each name with its colour.
-fn listed(s: &mut Session) -> Vec<(String, String)> {
-    let list = s.run("category.list", &json!({})).unwrap();
+fn rule_puts(s: &mut Session, inbox: Id, name: &str) -> Value {
+    rule_does(s, inbox, name, &[])
+}
+
+/// The list as `category.list` gives it (`account`'s, or with none the shared one): each name
+/// with its colour.
+fn listed_of(s: &mut Session, account: Option<Id>) -> Vec<(String, String)> {
+    let params = account.map_or_else(|| json!({}), |a| json!({"account": a}));
+    let list = s.run("category.list", &params).unwrap();
     let names = list["categories"].as_array().cloned().unwrap_or_default();
     names.iter().map(|c| (c["name"].as_str().unwrap().to_string(), c["color"].as_str().unwrap().to_string())).collect()
 }
 
+fn listed(s: &mut Session) -> Vec<(String, String)> {
+    listed_of(s, None)
+}
+
+fn names_of(s: &mut Session, account: Option<Id>) -> Vec<String> {
+    listed_of(s, account).into_iter().map(|(name, _)| name).collect()
+}
+
 fn carried(s: &Session, id: Id) -> Vec<String> {
     s.mailbox.message(id).unwrap().categories.clone()
+}
+
+/// The messages in `folder`, with their categories.
+fn in_folder(s: &Session, folder: Id) -> Vec<Vec<String>> {
+    s.mailbox.messages.values().filter(|m| m.folder == folder).map(|m| m.categories.clone()).collect()
 }
 
 #[test]
@@ -95,8 +128,80 @@ fn a_rule_over_mail_that_has_the_name_already_adds_it_to_no_list_twice() {
     let (mut s, inbox, ids) = session();
     s.mailbox.message_mut(ids[0]).unwrap().categories = vec!["rule made".into()];
     rule_puts(&mut s, inbox, "Rule Made");
+    // The mail's own spelling stays; the rule's name joins the list once.
     assert_eq!(carried(&s, ids[0]), ["rule made"]);
     assert_eq!(carried(&s, ids[1]), ["Rule Made"]);
-    let names: Vec<String> = listed(&mut s).into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, ["Red category", "Rule Made"]);
+    assert_eq!(names_of(&mut s, None), ["Red category", "Rule Made"]);
+}
+
+#[test]
+fn a_rule_over_mail_that_all_has_the_name_still_puts_it_on_the_list() {
+    // Mail a rule categorized before the list took its names: run again, it lists the name, as
+    // Categorize does over mail that has it, and changes no message.
+    let (mut s, inbox, ids) = session();
+    for id in ids {
+        s.mailbox.message_mut(id).unwrap().categories = vec!["Rule Made".into()];
+    }
+    assert_eq!(rule_puts(&mut s, inbox, "Rule Made")["matched"], 0);
+    assert!(ids.iter().all(|id| carried(&s, *id) == ["Rule Made"]));
+    assert_eq!(listed(&mut s), [("Red category".to_string(), RED.hex()), ("Rule Made".to_string(), GREY_CATEGORY.hex())]);
+}
+
+#[test]
+fn mail_moved_into_another_account_takes_that_accounts_list() {
+    // A name the shared list has in other capitals and the other account's list doesn't: the mail
+    // there carries it as the rule gives it, and that is what joins that list.
+    let (mut s, inbox, ids) = session();
+    let (other, other_inbox) = other_account(&mut s, Vec::new());
+    let shared = listed(&mut s);
+    rule_does(&mut s, inbox, "RED category", &[json!({"type": "moveTo", "value": other_inbox})]);
+    assert!(ids.iter().all(|id| s.mailbox.message(*id).unwrap().folder == other_inbox));
+    assert!(ids.iter().all(|id| carried(&s, *id) == ["RED category"]));
+    assert_eq!(listed_of(&mut s, Some(other)), [("RED category".to_string(), GREY_CATEGORY.hex())]);
+    assert_eq!(listed(&mut s), shared);
+}
+
+#[test]
+fn mail_moved_into_an_account_whose_list_has_the_name_takes_its_spelling() {
+    let (mut s, inbox, ids) = session();
+    let (other, other_inbox) = other_account(&mut s, vec![Category { name: "Zed".into(), color: WINE }]);
+    let shared = listed(&mut s);
+    rule_does(&mut s, inbox, "ZED", &[json!({"type": "moveTo", "value": other_inbox})]);
+    assert!(ids.iter().all(|id| carried(&s, *id) == ["Zed"]));
+    assert_eq!(listed_of(&mut s, Some(other)), [("Zed".to_string(), WINE.hex())]);
+    // The shared list isn't the moved mail's any more: it takes nothing.
+    assert_eq!(listed(&mut s), shared);
+}
+
+#[test]
+fn a_copy_takes_the_list_of_its_account_and_the_message_its_own() {
+    let (mut s, inbox, ids) = session();
+    let (other, other_inbox) = other_account(&mut s, vec![Category { name: "Zed".into(), color: WINE }]);
+    rule_does(&mut s, inbox, "ZED", &[json!({"type": "copyTo", "value": other_inbox})]);
+    assert!(ids.iter().all(|id| carried(&s, *id) == ["ZED"]));
+    assert_eq!(names_of(&mut s, None), ["Red category", "ZED"]);
+    assert_eq!(in_folder(&s, other_inbox), [vec!["Zed".to_string()], vec!["Zed".to_string()]]);
+    assert_eq!(listed_of(&mut s, Some(other)), [("Zed".to_string(), WINE.hex())]);
+}
+
+#[test]
+fn undo_takes_the_names_off_the_lists_and_the_mail_and_redo_puts_them_back() {
+    let (mut s, inbox, ids) = session();
+    let (other, other_inbox) = other_account(&mut s, Vec::new());
+    let shared = names_of(&mut s, None);
+    rule_does(&mut s, inbox, "Rule Made", &[json!({"type": "copyTo", "value": other_inbox})]);
+    let after = |s: &mut Session| {
+        assert!(ids.iter().all(|id| carried(s, *id) == ["Rule Made"]));
+        assert_eq!(in_folder(s, other_inbox), [vec!["Rule Made".to_string()], vec!["Rule Made".to_string()]]);
+        assert_eq!(names_of(s, None), ["Red category", "Rule Made"]);
+        assert_eq!(names_of(s, Some(other)), ["Rule Made"]);
+    };
+    after(&mut s);
+    assert!(s.undo());
+    assert!(ids.iter().all(|id| carried(&s, *id).is_empty()));
+    assert!(in_folder(&s, other_inbox).is_empty());
+    assert_eq!(names_of(&mut s, None), shared);
+    assert!(names_of(&mut s, Some(other)).is_empty());
+    assert!(s.redo());
+    after(&mut s);
 }

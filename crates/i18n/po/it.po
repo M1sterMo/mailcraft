@@ -27846,7 +27846,7 @@ msgid "there are too many calendars to make one for this file"
 msgstr "ci sono troppi calendari per crearne uno per questo file"
 
 #. what a command says
-#: crates/engine/src/cmd/category.rs
+#: crates/engine/src/cmd/category.rs crates/model/src/mailbox.rs
 #, fuzzy
 msgid "there are too many categories"
 msgstr "ci sono troppe categorie"

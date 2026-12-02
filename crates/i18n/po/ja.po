@@ -27844,7 +27844,7 @@ msgid "there are too many calendars to make one for this file"
 msgstr "予定表が多すぎるため、このファイル用に作成できません"
 
 #. what a command says
-#: crates/engine/src/cmd/category.rs
+#: crates/engine/src/cmd/category.rs crates/model/src/mailbox.rs
 #, fuzzy
 msgid "there are too many categories"
 msgstr "分類項目が多すぎます"

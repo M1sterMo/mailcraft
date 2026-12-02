@@ -27839,7 +27839,7 @@ msgid "there are too many calendars to make one for this file"
 msgstr "日历数量过多，无法为此文件创建新日历"
 
 #. what a command says
-#: crates/engine/src/cmd/category.rs
+#: crates/engine/src/cmd/category.rs crates/model/src/mailbox.rs
 #, fuzzy
 msgid "there are too many categories"
 msgstr "类别太多"

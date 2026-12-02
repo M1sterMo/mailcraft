@@ -10,7 +10,7 @@
 
 use mailcraft_model::outlook_colors::{OUTLOOK_COLORS, outlook_preset};
 use mailcraft_model::sync::same_category;
-use mailcraft_model::{Id, MAX_NAME, Mailbox, Rgb, category_key, clean_name};
+use mailcraft_model::{Id, MAX_CATEGORIES_MADE, MAX_NAME, Mailbox, Rgb, category_key, clean_name};
 use serde_json::{Value, json};
 
 use super::{bad, done};
@@ -41,9 +41,6 @@ pub fn list_account(s: &Session, v: &Value) -> Result<Id, CmdError> {
     }
 }
 
-/// Most categories the owner makes on one list.
-const MAX_MADE: usize = 200;
-
 fn set(s: &mut Session, v: &Value) -> CmdResult {
     let color = Rgb::parse(p::req_str(v, "color")?).ok_or_else(|| bad("`color` looks like #2E8B57"))?;
     let account = list_account(s, v)?;
@@ -68,12 +65,10 @@ pub(super) fn spelled(s: &mut Session, account: Id, name: &str, add: bool) -> Re
 }
 
 fn spelled_in(mb: &mut Mailbox, account: Id, name: &str, add: bool) -> Result<String, CmdError> {
-    let listed = mb.category_of(account, name).map(|c| c.name.clone());
-    if !add || listed.is_some() {
-        return Ok(listed.unwrap_or_else(|| name.to_string()));
+    if add {
+        return Ok(mb.spell_category(account, name)?);
     }
-    room_in(mb, account)?;
-    Ok(mb.spell_category(account, name)?)
+    Ok(mb.category_of(account, name).map_or_else(|| name.to_string(), |c| c.name.clone()))
 }
 
 /// The names [`spelled_all`] would put on the list `account`'s items use (worked out on a copy,
@@ -167,7 +162,7 @@ fn check_room(s: &Session, account: Id) -> Result<(), CmdError> {
 }
 
 fn room_in(mb: &Mailbox, account: Id) -> Result<(), CmdError> {
-    if mb.categories_read_only(account).is_none() && mb.categories_of(account).len() >= MAX_MADE {
+    if mb.categories_read_only(account).is_none() && mb.categories_of(account).len() >= MAX_CATEGORIES_MADE {
         return Err(super::fail("there are too many categories"));
     }
     Ok(())

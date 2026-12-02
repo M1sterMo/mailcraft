@@ -44,6 +44,9 @@ pub const MAX_RULES: usize = 500;
 pub const MAX_ACCOUNTS: usize = 1_000;
 pub const MAX_FOLDERS: usize = 50_000;
 pub const MAX_CATEGORIES: usize = 1_000;
+/// Most categories a list takes from the owner: those made in All Categories, and a name new to
+/// it that Categorize or a rule puts on (#2171).
+pub const MAX_CATEGORIES_MADE: usize = 200;
 /// Most shared mailboxes one account opens ([`Mailbox::add_shared_mailbox`]).
 pub const MAX_SHARED: usize = 20;
 /// Most folders one account's Favorites from its server hold ([`Mailbox::server_favorites`]).
@@ -4072,11 +4075,12 @@ impl Mailbox {
         let mut ordered: Vec<&Action> = actions.iter().collect();
         ordered.sort_by_key(|a| a.stage());
         let mut did = false;
-        // The categories it was given, for the list of the account it ends up in: a move into
-        // another account's folder comes after them ([`Action::stage`]), and so does a copy, for
-        // the list of the account the copy is in.
-        let mut categorized: Vec<String> = Vec::new();
-        let mut copied_into: Vec<Id> = Vec::new();
+        // The categories it names, for the list of the account the message ends up in and of
+        // each account a copy is in: a move into another account's folder comes after them
+        // ([`Action::stage`]), and so does a copy. `added`: those it put on.
+        let mut named: Vec<&str> = Vec::new();
+        let mut added: Vec<&str> = Vec::new();
+        let mut copies: Vec<Id> = Vec::new();
         for action in ordered {
             if self.message(id).is_none() {
                 break;
@@ -4097,11 +4101,7 @@ impl Mailbox {
                     let jmap = |m: &Message| self.account(m.account).is_some_and(|a| a.kind == AccountKind::Jmap);
                     let never_whole = self.message(id).is_some_and(|m| m.unfetched && jmap(m));
                     let copy = if self.is_send_queue(*folder) || never_whole { None } else { self.copy_message_marked(id, *folder, at).ok() };
-                    if let Some(account) = copy.and_then(|c| self.message(c)).map(|m| m.account)
-                        && !copied_into.contains(&account)
-                    {
-                        copied_into.push(account);
-                    }
+                    copies.extend(copy);
                     did |= copy.is_some();
                 }
                 // To Deleted Items, as Outlook's "delete it" does, and never for good: mail in
@@ -4115,18 +4115,16 @@ impl Mailbox {
                     };
                 }
                 change => {
-                    // A category takes the spelling of the list the message's account uses.
-                    let listed = match change {
-                        Action::Categorize(c) => self.message(id).and_then(|m| self.category_of(m.account, c)).map(|l| l.name.clone()),
-                        _ => None,
-                    };
                     let Ok(m) = self.message_mut(id) else { break };
                     // Only what it changes counts: a mark it has already is no change.
                     let was = (m.read, m.flag, m.flag_due, m.importance, m.categories.len());
                     match change {
-                        Action::Categorize(c) if !m.has_category(c) => {
-                            m.categories.push(listed.unwrap_or_else(|| c.clone()));
-                            categorized.push(c.clone());
+                        Action::Categorize(c) => {
+                            named.push(c);
+                            if !m.has_category(c) {
+                                m.categories.push(c.clone());
+                                added.push(c);
+                            }
                         }
                         Action::Flag => m.flag = crate::FlagStatus::Flagged,
                         Action::FlagFor(when) => {
@@ -4146,13 +4144,24 @@ impl Mailbox {
                 }
             }
         }
-        // A name new to a list joins it in grey, as one put on with Categorize does (#2171): the
-        // shared list too, and never past a full one (a list read-only here takes none).
-        let kept = self.message(id).map(|m| m.account);
-        for account in kept.into_iter().chain(copied_into) {
-            for c in &categorized {
-                if self.category_of(account, c).is_none() && self.categories_of(account).len() < MAX_CATEGORIES {
-                    let _ = self.spell_category(account, c);
+        // Where the message and its copies are now, each name it carries goes on as Categorize
+        // puts it on (#2171): in the spelling of that account's list, else joining the list in
+        // grey (one that is full or read-only here takes none). Also when it carried the name
+        // already, as Categorize does, though only a name the rule put on takes the spelling: one
+        // the mail came with stays as it came. None of it counts as a change the rule made.
+        for item in std::iter::once(id).chain(copies) {
+            let Some(account) = self.message(item).map(|m| m.account) else { continue };
+            for c in &named {
+                if !self.message(item).is_some_and(|m| m.has_category(c)) {
+                    continue;
+                }
+                let Ok(spelling) = self.spell_category(account, c) else { continue };
+                if added.contains(c)
+                    && let Ok(m) = self.message_mut(item)
+                {
+                    for have in m.categories.iter_mut().filter(|have| crate::sync::same_category(have, c)) {
+                        have.clone_from(&spelling);
+                    }
                 }
             }
         }
@@ -4555,10 +4564,14 @@ impl Mailbox {
     /// The spelling an item of `account` gives the category `name` put on it: its list's own, or
     /// `name` as given for one the list doesn't have yet, which then joins that list in grey, so
     /// that it can be given a colour. Categorize (#705) and a rule's Categorize (#2171) both put a
-    /// name on this way. Refused, changing nothing, when the list is read-only here.
+    /// name on this way. Refused, changing nothing, when the list is read-only here, or holds
+    /// [`MAX_CATEGORIES_MADE`] already.
     pub fn spell_category(&mut self, account: Id, name: &str) -> Result<String, ModelError> {
         if let Some(c) = self.category_of(account, name) {
             return Ok(c.name.clone());
+        }
+        if self.categories_read_only(account).is_none() && self.categories_of(account).len() >= MAX_CATEGORIES_MADE {
+            return Err(invalid("there are too many categories"));
         }
         self.set_category(account, name, GREY_CATEGORY)?;
         Ok(name.to_string())
