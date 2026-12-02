@@ -47,6 +47,15 @@ pub const MAX_CATEGORIES: usize = 1_000;
 /// Most categories a list takes from the owner: those made in All Categories, and a name new to
 /// it that Categorize or a rule puts on (#2171).
 pub const MAX_CATEGORIES_MADE: usize = 200;
+
+/// The categories a message's rules named, those they put on, and the copies they made of it,
+/// gathered over all its rules for [`Mailbox::list_categories`] (#2171).
+#[derive(Default)]
+struct Categorized {
+    named: Vec<String>,
+    added: Vec<String>,
+    copies: Vec<Id>,
+}
 /// Most shared mailboxes one account opens ([`Mailbox::add_shared_mailbox`]).
 pub const MAX_SHARED: usize = 20;
 /// Most folders one account's Favorites from its server hold ([`Mailbox::server_favorites`]).
@@ -3798,6 +3807,7 @@ impl Mailbox {
         // to be here whole (#566).
         let waits = ruling == Ruling::Arriving && listed;
         let mut waiting = Vec::new();
+        let mut gathered = Categorized::default();
         for mut rule in order {
             let Some(m) = self.message(id) else { break };
             // New mail: a rule its server has ran there as the server last had it, which is what
@@ -3844,7 +3854,7 @@ impl Mailbox {
                     } else {
                         std::borrow::Cow::Borrowed(&rule.actions)
                     };
-                    if self.act(id, &actions, clock) {
+                    if self.act(id, &actions, clock, &mut gathered) {
                         ran.push(rule.name.clone());
                     }
                 }
@@ -3853,6 +3863,7 @@ impl Mailbox {
                 break;
             }
         }
+        self.list_categories(id, gathered);
         // Moved out of the account, it didn't arrive where it is now.
         let binned = !waiting.is_empty() && self.in_deleted_items(id);
         // (Taken to change only when there is something to put on it: a message the rules left
@@ -3914,6 +3925,7 @@ impl Mailbox {
         // reach, as at Run Rules Now ([`Mailbox::rules_on`]).
         let mut cant_tell = false;
         let mut alert = false;
+        let mut gathered = Categorized::default();
         for wait in waiting.rules.iter().take(MAX_RULES) {
             let Some(m) = self.message(id).filter(|m| m.account == account) else { break };
             let Some(mut rule) = self.rules.iter().find(|r| r.id == wait.rule && r.is_for(account)).cloned() else { continue };
@@ -3944,7 +3956,7 @@ impl Mailbox {
                 } else {
                     std::borrow::Cow::Borrowed(&rule.actions)
                 };
-                if self.act(id, &actions, clock) {
+                if self.act(id, &actions, clock, &mut gathered) {
                     ran.push(rule.name.clone());
                 }
             }
@@ -3952,6 +3964,7 @@ impl Mailbox {
                 break;
             }
         }
+        self.list_categories(id, gathered);
         // Moved out of the account, it didn't arrive where it is now.
         if let Ok(m) = self.message_mut(id)
             && m.account == account
@@ -4043,7 +4056,10 @@ impl Mailbox {
         if !rule.matches_in(m, &self.rule_matching(&rule, account, clock.zone)) {
             return false;
         }
-        self.act(id, &rule.actions, clock)
+        let mut gathered = Categorized::default();
+        let did = self.act(id, &rule.actions, clock, &mut gathered);
+        self.list_categories(id, gathered);
+        did
     }
 
     /// Whether message `id` lies in its account's Deleted Items, or a folder under it: looked for
@@ -4071,16 +4087,10 @@ impl Mailbox {
     /// ([`Action::stage`]). Whether the rule did anything: not when what it does was refused (a
     /// folder gone) or changes nothing (a mark the message has already, a move into the folder it
     /// is in, a delete of mail in Deleted Items), so that Run Rules Now doesn't count it.
-    fn act(&mut self, id: Id, actions: &[Action], clock: &crate::RuleClock) -> bool {
+    fn act(&mut self, id: Id, actions: &[Action], clock: &crate::RuleClock, gathered: &mut Categorized) -> bool {
         let mut ordered: Vec<&Action> = actions.iter().collect();
         ordered.sort_by_key(|a| a.stage());
         let mut did = false;
-        // The categories it names, for the list of the account the message ends up in and of
-        // each account a copy is in: a move into another account's folder comes after them
-        // ([`Action::stage`]), and so does a copy. `added`: those it put on.
-        let mut named: Vec<&str> = Vec::new();
-        let mut added: Vec<&str> = Vec::new();
-        let mut copies: Vec<Id> = Vec::new();
         for action in ordered {
             if self.message(id).is_none() {
                 break;
@@ -4101,7 +4111,7 @@ impl Mailbox {
                     let jmap = |m: &Message| self.account(m.account).is_some_and(|a| a.kind == AccountKind::Jmap);
                     let never_whole = self.message(id).is_some_and(|m| m.unfetched && jmap(m));
                     let copy = if self.is_send_queue(*folder) || never_whole { None } else { self.copy_message_marked(id, *folder, at).ok() };
-                    copies.extend(copy);
+                    gathered.copies.extend(copy);
                     did |= copy.is_some();
                 }
                 // To Deleted Items, as Outlook's "delete it" does, and never for good: mail in
@@ -4120,10 +4130,10 @@ impl Mailbox {
                     let was = (m.read, m.flag, m.flag_due, m.importance, m.categories.len());
                     match change {
                         Action::Categorize(c) => {
-                            named.push(c);
+                            gathered.named.push(c.clone());
                             if !m.has_category(c) {
                                 m.categories.push(c.clone());
-                                added.push(c);
+                                gathered.added.push(c.clone());
                             }
                         }
                         Action::Flag => m.flag = crate::FlagStatus::Flagged,
@@ -4144,28 +4154,31 @@ impl Mailbox {
                 }
             }
         }
-        // Where the message and its copies are now, each name it carries goes on as Categorize
-        // puts it on (#2171): in the spelling of that account's list, else joining the list in
-        // grey (one that is full or read-only here takes none). Also when it carried the name
-        // already, as Categorize does, though only a name the rule put on takes the spelling: one
-        // the mail came with stays as it came. None of it counts as a change the rule made.
-        for item in std::iter::once(id).chain(copies) {
-            let Some(account) = self.message(item).map(|m| m.account) else { continue };
-            for c in &named {
-                if !self.message(item).is_some_and(|m| m.has_category(c)) {
-                    continue;
-                }
-                let Ok(spelling) = self.spell_category(account, c) else { continue };
-                if added.contains(c)
+        did
+    }
+
+    /// Once a message's rules are done, wherever it and its copies are now, each name they named
+    /// that it carries goes on as Categorize puts it on (#2171): in the spelling of that
+    /// account's list, else joining the list in grey (a full one, or one read-only here, takes
+    /// none). A name the mail came with joins as it carries it and stays so; one a rule put on
+    /// takes the list's spelling. None of it counts as a change a rule made.
+    fn list_categories(&mut self, id: Id, mut done: Categorized) {
+        let mut seen = HashSet::new();
+        done.named.retain(|c| seen.insert(category_key(c)));
+        for item in std::iter::once(id).chain(done.copies) {
+            let Some(m) = self.message(item) else { continue };
+            let account = m.account;
+            let carried: Vec<String> = done.named.iter().filter_map(|c| m.categories.iter().find(|h| same_category(h, c)).cloned()).collect();
+            for have in carried {
+                let Ok(spelling) = self.spell_category(account, &have) else { continue };
+                if spelling != have
+                    && done.added.iter().any(|a| same_category(a, &have))
                     && let Ok(m) = self.message_mut(item)
                 {
-                    for have in m.categories.iter_mut().filter(|have| crate::sync::same_category(have, c)) {
-                        have.clone_from(&spelling);
-                    }
+                    m.categories.iter_mut().filter(|h| same_category(h, &have)).for_each(|h| h.clone_from(&spelling));
                 }
             }
         }
-        did
     }
 
     // ---- contacts, events, tasks ----

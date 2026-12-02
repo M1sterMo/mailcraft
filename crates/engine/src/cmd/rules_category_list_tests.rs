@@ -4,7 +4,8 @@
 //! (#2171): a new name in grey, a name the list has in the list's spelling, nothing twice; the
 //! list is the one of the account the mail, and each copy of it, ends up in.
 
-use mailcraft_model::{Address, Category, FolderKind, GREY_CATEGORY, Id, Message, Rgb};
+use mailcraft_model::remote::CategoriesDownload;
+use mailcraft_model::{Address, Category, FolderKind, GREY_CATEGORY, Id, MAX_CATEGORIES_MADE, Message, Rgb};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -55,6 +56,19 @@ fn rule_does(s: &mut Session, inbox: Id, name: &str, then: &[Value]) -> Value {
     });
     s.run("rules.add", &rule).unwrap();
     s.run("rules.run", &json!({"folder": inbox})).unwrap()
+}
+
+/// A second rule for the mail about a report, which does `actions` alone.
+fn and_a_rule(s: &mut Session, inbox: Id, actions: Value) {
+    let account = s.mailbox.folder(inbox).unwrap().account;
+    let rule = json!({
+        "name": "Then",
+        "conditions": [{"type": "subjectContains", "value": "report"}],
+        "actions": actions,
+        "account": account,
+        "server": false,
+    });
+    s.run("rules.add", &rule).unwrap();
 }
 
 fn rule_puts(s: &mut Session, inbox: Id, name: &str) -> Value {
@@ -124,14 +138,19 @@ fn a_name_the_list_has_is_put_on_and_the_list_stays_as_it_is() {
 }
 
 #[test]
-fn a_rule_over_mail_that_has_the_name_already_adds_it_to_no_list_twice() {
+fn a_name_the_mail_carries_in_other_capitals_joins_the_list_as_the_mail_spells_it() {
+    // The rule puts nothing on: the mail is left as it came, and the list takes its spelling.
     let (mut s, inbox, ids) = session();
     s.mailbox.message_mut(ids[0]).unwrap().categories = vec!["rule made".into()];
-    rule_puts(&mut s, inbox, "Rule Made");
-    // The mail's own spelling stays; the rule's name joins the list once.
+    s.mailbox.message_mut(ids[1]).unwrap().subject = "Lunch".into();
+    assert_eq!(rule_puts(&mut s, inbox, "Rule Made")["matched"], 0);
     assert_eq!(carried(&s, ids[0]), ["rule made"]);
-    assert_eq!(carried(&s, ids[1]), ["Rule Made"]);
-    assert_eq!(names_of(&mut s, None), ["Red category", "Rule Made"]);
+    assert_eq!(names_of(&mut s, None), ["Red category", "rule made"]);
+    // A message the rule puts it on later takes the list's spelling, which is then the mail's.
+    s.mailbox.message_mut(ids[1]).unwrap().subject = "Weekly report".into();
+    assert_eq!(s.run("rules.run", &json!({"folder": inbox})).unwrap()["matched"], 1);
+    assert_eq!(carried(&s, ids[1]), ["rule made"]);
+    assert_eq!(names_of(&mut s, None), ["Red category", "rule made"]);
 }
 
 #[test]
@@ -204,4 +223,46 @@ fn undo_takes_the_names_off_the_lists_and_the_mail_and_redo_puts_them_back() {
     assert!(names_of(&mut s, Some(other)).is_empty());
     assert!(s.redo());
     after(&mut s);
+}
+
+#[test]
+fn a_rule_after_the_one_that_categorizes_moves_the_mail_and_its_list_takes_the_name() {
+    let (mut s, inbox, ids) = session();
+    let (other, other_inbox) = other_account(&mut s, Vec::new());
+    let shared = names_of(&mut s, None);
+    and_a_rule(&mut s, inbox, json!([{"type": "categorize", "value": "Project"}]));
+    and_a_rule(&mut s, inbox, json!([{"type": "moveTo", "value": other_inbox}]));
+    assert_eq!(s.run("rules.run", &json!({"folder": inbox})).unwrap()["matched"], 2);
+    assert!(ids.iter().all(|id| s.mailbox.message(*id).unwrap().folder == other_inbox));
+    assert!(ids.iter().all(|id| carried(&s, *id) == ["Project"]));
+    assert_eq!(listed_of(&mut s, Some(other)), [("Project".to_string(), GREY_CATEGORY.hex())]);
+    assert_eq!(names_of(&mut s, None), shared);
+}
+
+#[test]
+fn a_full_list_takes_no_name_and_the_rule_still_puts_it_on() {
+    let (mut s, inbox, ids) = session();
+    s.mailbox.categories = (0..MAX_CATEGORIES_MADE).map(|i| Category { name: format!("c{i}"), color: RED }).collect();
+    let before = listed(&mut s);
+    assert_eq!(rule_puts(&mut s, inbox, "Brand New")["matched"], 2);
+    assert!(ids.iter().all(|id| carried(&s, *id) == ["Brand New"]));
+    assert_eq!(listed(&mut s), before);
+}
+
+#[test]
+fn a_list_read_only_here_takes_no_name_and_the_rule_still_puts_it_on() {
+    let mut s = Session::at(Default::default(), NOW, 0);
+    let work = s.run("account.add", &json!({"email": "work@example.org", "kind": "microsoft"})).unwrap()["id"].as_u64().unwrap();
+    // Its server's list, read with a sign-in that doesn't cover changing it.
+    let categories = vec![Category { name: "Zed".into(), color: RED }];
+    let download = CategoriesDownload { account: work, email: "work@example.org".into(), categories, complete: true };
+    s.run("sync.applyCategories", &json!({"download": download})).unwrap();
+    assert!(s.mailbox.categories_read_only(work).is_some());
+    let inbox = s.mailbox.folder_of_kind(work, FolderKind::Inbox).unwrap();
+    let mail = Message { folder: inbox, subject: "Weekly report".into(), ..Default::default() };
+    let id = s.mailbox.add_message(mail).unwrap();
+    let before = names_of(&mut s, Some(work));
+    assert_eq!(rule_puts(&mut s, inbox, "Brand New")["matched"], 1);
+    assert_eq!(carried(&s, id), ["Brand New"]);
+    assert_eq!(names_of(&mut s, Some(work)), before);
 }
