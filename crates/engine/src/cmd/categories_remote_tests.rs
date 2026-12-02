@@ -2309,7 +2309,9 @@ fn an_undo_of_a_shared_mailboxs_event_edit_that_went_tells_its_server_again() {
 
 /// A read that finds every category of the list written in other letters gives the items their
 /// new spelling in one pass over them, each name looked up once (#661). (A search of the names
-/// for each category of each item took about 7 s here, the lookup about 0.2 s.)
+/// for each category of each item took about 7 s here, the lookup about 0.2 s. The limit is 5 s,
+/// not 2 s: a debug build sharing its cores with the rest of the suite took over 2 s with nothing
+/// wrong (#2182), and 5 s still fails on the 7 s search.)
 #[test]
 fn a_read_of_many_names_in_other_letters_respells_many_items_in_one_pass() {
     let max = mailcraft_model::remote::MAX_REMOTE_CATEGORIES;
@@ -2331,7 +2333,7 @@ fn a_read_of_many_names_in_other_letters_respells_many_items_in_one_pass() {
         s.mailbox.messages.values().all(|m| m.categories.get(1).is_some_and(|c| c.starts_with("a category"))),
         "one on no list keeps its letters"
     );
-    assert!(took.as_millis() < 2000, "{took:?}");
+    assert!(took.as_millis() < 5000, "{took:?}");
 }
 
 /// Of two accounts whose servers use one id for two events, an undo of a rename on one's list
