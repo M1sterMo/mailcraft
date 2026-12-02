@@ -27908,7 +27908,7 @@ msgid "there are too many calendars to make one for this file"
 msgstr "bu dosya için yeni bir tane oluşturulamayacak kadar çok takvim var"
 
 #. what a command says
-#: crates/engine/src/cmd/category.rs
+#: crates/engine/src/cmd/category.rs crates/model/src/mailbox.rs
 #, fuzzy
 msgid "there are too many categories"
 msgstr "çok fazla kategori var"
