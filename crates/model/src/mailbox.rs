@@ -54,7 +54,9 @@ pub const MAX_CATEGORIES_MADE: usize = 200;
 struct Categorized {
     named: Vec<String>,
     added: Vec<String>,
-    copies: Vec<Id>,
+    /// Each copy, with what a rule had put on the message when it was made: a name a later rule
+    /// puts on the message again is not one a rule put on the copy.
+    copies: Vec<(Id, Vec<String>)>,
 }
 /// Most shared mailboxes one account opens ([`Mailbox::add_shared_mailbox`]).
 pub const MAX_SHARED: usize = 20;
@@ -4111,7 +4113,7 @@ impl Mailbox {
                     let jmap = |m: &Message| self.account(m.account).is_some_and(|a| a.kind == AccountKind::Jmap);
                     let never_whole = self.message(id).is_some_and(|m| m.unfetched && jmap(m));
                     let copy = if self.is_send_queue(*folder) || never_whole { None } else { self.copy_message_marked(id, *folder, at).ok() };
-                    gathered.copies.extend(copy);
+                    gathered.copies.extend(copy.map(|c| (c, gathered.added.clone())));
                     did |= copy.is_some();
                 }
                 // To Deleted Items, as Outlook's "delete it" does, and never for good: mail in
@@ -4165,14 +4167,14 @@ impl Mailbox {
     fn list_categories(&mut self, id: Id, mut done: Categorized) {
         let mut seen = HashSet::new();
         done.named.retain(|c| seen.insert(category_key(c)));
-        for item in std::iter::once(id).chain(done.copies) {
+        for (item, added) in std::iter::once((id, done.added)).chain(done.copies) {
             let Some(m) = self.message(item) else { continue };
             let account = m.account;
             let carried: Vec<String> = done.named.iter().filter_map(|c| m.categories.iter().find(|h| same_category(h, c)).cloned()).collect();
             for have in carried {
                 let Ok(spelling) = self.spell_category(account, &have) else { continue };
                 if spelling != have
-                    && done.added.iter().any(|a| same_category(a, &have))
+                    && added.iter().any(|a| same_category(a, &have))
                     && let Ok(m) = self.message_mut(item)
                 {
                     m.categories.iter_mut().filter(|h| same_category(h, &have)).for_each(|h| h.clone_from(&spelling));

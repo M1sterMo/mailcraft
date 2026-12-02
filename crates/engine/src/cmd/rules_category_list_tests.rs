@@ -204,6 +204,33 @@ fn a_copy_takes_the_list_of_its_account_and_the_message_its_own() {
 }
 
 #[test]
+fn a_copy_made_before_a_later_rule_puts_the_name_on_again_keeps_it_as_it_came() {
+    // The mail carries "zed" when a rule copies it into an account whose list spells it "Zed";
+    // later rules clear the message's categories and put "zed" back on. The copy came with the
+    // name, so it keeps it as it was; the message, which a rule put it on, takes its own list's.
+    let (mut s, inbox, ids) = session();
+    let (other, other_inbox) = other_account(&mut s, vec![Category { name: "Zed".into(), color: WINE }]);
+    s.mailbox.message_mut(ids[0]).unwrap().categories = vec!["zed".into()];
+    s.mailbox.message_mut(ids[1]).unwrap().subject = "Lunch".into();
+    and_a_rule(&mut s, inbox, json!([{"type": "copyTo", "value": other_inbox}]));
+    and_a_rule(&mut s, inbox, json!([{"type": "clearCategories"}]));
+    and_a_rule(&mut s, inbox, json!([{"type": "categorize", "value": "zed"}]));
+    s.run("rules.run", &json!({"folder": inbox})).unwrap();
+    assert_eq!(in_folder(&s, other_inbox), [vec!["zed".to_string()]]);
+    assert_eq!(listed_of(&mut s, Some(other)), [("Zed".to_string(), WINE.hex())]);
+    assert_eq!(carried(&s, ids[0]), ["zed"]);
+    assert_eq!(names_of(&mut s, None), ["Red category", "zed"]);
+    // A copy made after a rule put the name on takes its list's spelling, as before.
+    let (mut s, inbox, ids) = session();
+    let (_, other_inbox) = other_account(&mut s, vec![Category { name: "Zed".into(), color: WINE }]);
+    s.mailbox.message_mut(ids[1]).unwrap().subject = "Lunch".into();
+    and_a_rule(&mut s, inbox, json!([{"type": "categorize", "value": "zed"}]));
+    and_a_rule(&mut s, inbox, json!([{"type": "copyTo", "value": other_inbox}]));
+    s.run("rules.run", &json!({"folder": inbox})).unwrap();
+    assert_eq!(in_folder(&s, other_inbox), [vec!["Zed".to_string()]]);
+}
+
+#[test]
 fn undo_takes_the_names_off_the_lists_and_the_mail_and_redo_puts_them_back() {
     let (mut s, inbox, ids) = session();
     let (other, other_inbox) = other_account(&mut s, Vec::new());
