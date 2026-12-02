@@ -10,7 +10,7 @@
 
 use mailcraft_model::outlook_colors::{OUTLOOK_COLORS, outlook_preset};
 use mailcraft_model::sync::same_category;
-use mailcraft_model::{GREY_CATEGORY, Id, MAX_NAME, Mailbox, Rgb, category_key, clean_name};
+use mailcraft_model::{Id, MAX_NAME, Mailbox, Rgb, category_key, clean_name};
 use serde_json::{Value, json};
 
 use super::{bad, done};
@@ -61,20 +61,19 @@ fn set(s: &mut Session, v: &Value) -> CmdResult {
 
 /// The spelling an item of `account` gives the category `name` it is put on: its list's own, or
 /// the name as given for one the list doesn't have yet. With `add` (the category is being put on,
-/// not taken off) that name joins the list in grey, so it can be given a colour.
+/// not taken off) that name joins the list in grey, so it can be given a colour
+/// ([`Mailbox::spell_category`], as a rule's Categorize puts it on too).
 pub(super) fn spelled(s: &mut Session, account: Id, name: &str, add: bool) -> Result<String, CmdError> {
     spelled_in(&mut s.mailbox, account, name, add)
 }
 
 fn spelled_in(mb: &mut Mailbox, account: Id, name: &str, add: bool) -> Result<String, CmdError> {
-    if let Some(c) = mb.category_of(account, name) {
-        return Ok(c.name.clone());
+    let listed = mb.category_of(account, name).map(|c| c.name.clone());
+    if !add || listed.is_some() {
+        return Ok(listed.unwrap_or_else(|| name.to_string()));
     }
-    if add {
-        room_in(mb, account)?;
-        mb.set_category(account, name, GREY_CATEGORY)?;
-    }
-    Ok(name.to_string())
+    room_in(mb, account)?;
+    Ok(mb.spell_category(account, name)?)
 }
 
 /// The names [`spelled_all`] would put on the list `account`'s items use (worked out on a copy,

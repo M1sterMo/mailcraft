@@ -195,12 +195,14 @@ fn a_rule_puts_its_category_on_the_list_of_an_account_with_its_own() {
     let m = message_of(&mut mb, a, &[]);
     mb.message_mut(m).unwrap().subject = "Weekly".into();
     mb.apply_rules(m, &clock);
-    assert_eq!(mb.categories_of(a), [tagged("From a rule", RED), tagged("Unknown", GREY_CATEGORY)]);
-    // The shared list stays as it was, as it always did for a rule.
+    // In grey, as Categorize puts a name new to the account's list on (#2171).
+    assert_eq!(mb.categories_of(a), [tagged("From a rule", GREY_CATEGORY), tagged("Unknown", GREY_CATEGORY)]);
+    // The shared list takes a name new to it too, in grey, and keeps its own colour for one it has.
     let m = message_of(&mut mb, here, &[]);
     mb.message_mut(m).unwrap().subject = "Weekly".into();
     mb.apply_rules(m, &clock);
-    assert!(mb.category("Unknown").is_none());
+    assert_eq!(mb.category("Unknown").map(|c| c.color), Some(GREY_CATEGORY));
+    assert_eq!(mb.category("From a rule").map(|c| c.color), Some(RED));
 }
 
 #[test]

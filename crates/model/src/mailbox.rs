@@ -4115,12 +4115,17 @@ impl Mailbox {
                     };
                 }
                 change => {
+                    // A category takes the spelling of the list the message's account uses.
+                    let listed = match change {
+                        Action::Categorize(c) => self.message(id).and_then(|m| self.category_of(m.account, c)).map(|l| l.name.clone()),
+                        _ => None,
+                    };
                     let Ok(m) = self.message_mut(id) else { break };
                     // Only what it changes counts: a mark it has already is no change.
                     let was = (m.read, m.flag, m.flag_due, m.importance, m.categories.len());
                     match change {
                         Action::Categorize(c) if !m.has_category(c) => {
-                            m.categories.push(c.clone());
+                            m.categories.push(listed.unwrap_or_else(|| c.clone()));
                             categorized.push(c.clone());
                         }
                         Action::Flag => m.flag = crate::FlagStatus::Flagged,
@@ -4141,10 +4146,14 @@ impl Mailbox {
                 }
             }
         }
+        // A name new to a list joins it in grey, as one put on with Categorize does (#2171): the
+        // shared list too, and never past a full one (a list read-only here takes none).
         let kept = self.message(id).map(|m| m.account);
         for account in kept.into_iter().chain(copied_into) {
             for c in &categorized {
-                self.adopt_category(account, c);
+                if self.category_of(account, c).is_none() && self.categories_of(account).len() < MAX_CATEGORIES {
+                    let _ = self.spell_category(account, c);
+                }
             }
         }
         did
@@ -4541,6 +4550,18 @@ impl Mailbox {
             None => list.push(Category { name, color }),
         }
         Ok(())
+    }
+
+    /// The spelling an item of `account` gives the category `name` put on it: its list's own, or
+    /// `name` as given for one the list doesn't have yet, which then joins that list in grey, so
+    /// that it can be given a colour. Categorize (#705) and a rule's Categorize (#2171) both put a
+    /// name on this way. Refused, changing nothing, when the list is read-only here.
+    pub fn spell_category(&mut self, account: Id, name: &str) -> Result<String, ModelError> {
+        if let Some(c) = self.category_of(account, name) {
+            return Ok(c.name.clone());
+        }
+        self.set_category(account, name, GREY_CATEGORY)?;
+        Ok(name.to_string())
     }
 
     /// Rename a category on the list `account`'s items use, on the items that use that list (but
@@ -5421,8 +5442,8 @@ impl Mailbox {
         }
     }
 
-    /// Put a category that a rule gave an item of `account` on the account's own list, in the
-    /// shared list's colour: the rule isn't any one account's.
+    /// Put a category that a to-do carried here on the account's own list, in the shared list's
+    /// colour ([`Mailbox::send_tasks_to`]).
     fn adopt_category(&mut self, account: Id, name: &str) {
         if self.category_list_owner(account).is_some() && self.category_of(account, name).is_none() {
             let _ = self.set_category(account, name, self.category_color(name));
