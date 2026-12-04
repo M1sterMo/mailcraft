@@ -138,19 +138,21 @@ fn a_name_the_list_has_is_put_on_and_the_list_stays_as_it_is() {
 }
 
 #[test]
-fn a_name_the_mail_carries_in_other_capitals_joins_the_list_as_the_mail_spells_it() {
-    // The rule puts nothing on: the mail is left as it came, and the list takes its spelling.
+fn a_name_the_mail_carries_in_other_capitals_joins_the_list_as_the_rule_spells_it() {
+    // The rule puts nothing on: the mail is left as it came, and the list takes the rule's
+    // spelling, as Categorize lists the name the owner gives, never one the sender chose.
     let (mut s, inbox, ids) = session();
     s.mailbox.message_mut(ids[0]).unwrap().categories = vec!["rule made".into()];
     s.mailbox.message_mut(ids[1]).unwrap().subject = "Lunch".into();
     assert_eq!(rule_puts(&mut s, inbox, "Rule Made")["matched"], 0);
     assert_eq!(carried(&s, ids[0]), ["rule made"]);
-    assert_eq!(names_of(&mut s, None), ["Red category", "rule made"]);
-    // A message the rule puts it on later takes the list's spelling, which is then the mail's.
+    assert_eq!(names_of(&mut s, None), ["Red category", "Rule Made"]);
+    // A message the rule puts it on later takes the list's spelling.
     s.mailbox.message_mut(ids[1]).unwrap().subject = "Weekly report".into();
     assert_eq!(s.run("rules.run", &json!({"folder": inbox})).unwrap()["matched"], 1);
-    assert_eq!(carried(&s, ids[1]), ["rule made"]);
-    assert_eq!(names_of(&mut s, None), ["Red category", "rule made"]);
+    assert_eq!(carried(&s, ids[1]), ["Rule Made"]);
+    assert_eq!(carried(&s, ids[0]), ["rule made"]);
+    assert_eq!(names_of(&mut s, None), ["Red category", "Rule Made"]);
 }
 
 #[test]

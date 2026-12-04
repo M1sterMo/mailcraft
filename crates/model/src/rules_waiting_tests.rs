@@ -75,7 +75,9 @@ fn a_rule_that_couldnt_tell_acts_once_the_message_is_whole_and_one_that_acted_is
             marked,
             binned: false,
             deferred: false,
-            found: false
+            found: false,
+            named: Vec::new(),
+            added: Vec::new()
         }
     );
     // A copy of it doesn't wait for anything.
@@ -346,4 +348,49 @@ fn a_hostile_file_cannot_load_too_many_header_lines() {
     assert!(rule.undecided_in(m, &Matching { me: "a@example.org", ..Default::default() }));
     let short = mb.message(4).unwrap();
     assert!(short.read_header == "To: a@example.org\n" && !short.read_header_cut);
+}
+
+/// A rule puts a category on new mail its server listed before it was fetched; a later one copies
+/// it into another account, and waits for the message to be here whole. Once the copy is made,
+/// that account's list has the name as a rule run then would have left it: its own spelling when
+/// it has the name, else the name in grey; the copy carries that spelling (#2171).
+#[test]
+fn a_copy_a_waiting_rule_makes_into_another_account_puts_an_earlier_rules_category_on_its_list() {
+    for theirs_have in [None, Some("PROJECT")] {
+        let (mut mb, inbox, _) = mailbox(vec![]);
+        let a = mb.accounts[0].id;
+        let b = mb.add_account(Account { email: "bea@example.org".into(), kind: AccountKind::Imap, ..Default::default() });
+        let theirs = mb.add_folder(b, None, "From Ada").unwrap();
+        let list = theirs_have.map(|name| Category { name: name.into(), color: Rgb(0, 0, 200) });
+        mb.account_categories.insert(b, list.into_iter().collect());
+        let rule = |id, conditions, actions| Rule { id, enabled: true, account: a, conditions, actions, ..Default::default() };
+        mb.rules.push(rule(1, vec![Condition::FromContains(words("zoe"))], vec![Action::Categorize("Project".into())]));
+        mb.rules.push(rule(2, vec![Condition::SubjectContains(words("report"))], vec![Action::CopyTo(theirs)]));
+        let m = listed(&mut mb, inbox);
+        mb.apply_rules(m, &clock());
+        assert_eq!(mb.message(m).unwrap().categories, ["Project"]);
+        assert!(mb.message(m).unwrap().rules_waiting.is_some(), "the copy waits for the message");
+        assert_eq!(mb.messages_in(theirs).count(), 0);
+        // Saved and read back meanwhile: what waits is kept in the file.
+        let saved = serde_json::to_string(&mb.message(m).unwrap().rules_waiting).unwrap();
+        mb.message_mut(m).unwrap().rules_waiting = serde_json::from_str(&saved).unwrap();
+        fetched(&mut mb, m, "About the report");
+        mb.run_waiting_rules(m, &clock());
+        let spelling = theirs_have.unwrap_or("Project");
+        let copy = mb.messages_in(theirs).next().unwrap();
+        assert_eq!(copy.categories, [spelling], "their list had: {theirs_have:?}");
+        let listed: Vec<(&str, Rgb)> = mb.categories_of(b).iter().map(|c| (c.name.as_str(), c.color)).collect();
+        let color = if theirs_have.is_some() { Rgb(0, 0, 200) } else { GREY_CATEGORY };
+        assert_eq!(listed, [(spelling, color)], "their list had: {theirs_have:?}");
+    }
+}
+
+/// What a file says the rules that acted put on a message is hostile like the rest of it: names
+/// that aren't text are passed over, not a reason to drop the message's waiting rules.
+#[test]
+fn a_file_naming_odd_categories_for_the_waiting_rules_keeps_the_rest() {
+    let text = r#"{"folder":3,"rules":[{"rule":1,"deleteOnly":false}],"named":["Project",7,null],"added":[{"x":1},"Project"]}"#;
+    let waiting: RulesWaiting = serde_json::from_str(text).unwrap();
+    assert_eq!((waiting.named, waiting.added), (words("Project"), words("Project")));
+    assert_eq!(waiting.rules.len(), 1);
 }

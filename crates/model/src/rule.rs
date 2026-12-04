@@ -698,6 +698,13 @@ pub struct RulesWaiting {
     /// filed, but neither copied nor alerted for, when its rules have their say.
     #[serde(skip_serializing_if = "is_false")]
     pub found: bool,
+    /// The categories the rules that acted as it arrived named, and those they put on it (#2171):
+    /// the rules that wait start from them, so that a copy or a move into another account they
+    /// make puts those names on that account's list too.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::sync::lenient_list")]
+    pub named: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::sync::lenient_list")]
+    pub added: Vec<String>,
 }
 
 /// What a message carries that a rule reads and an agent may change without asking: its

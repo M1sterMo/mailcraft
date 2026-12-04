@@ -3791,7 +3791,15 @@ impl Mailbox {
                         let rules = order.iter().map(|r| crate::RuleWaiting { rule: r.id, delete_only: false }).collect();
                         let found = matches!(ruling, Ruling::Found | Ruling::Renumbered);
                         let marked = Some(crate::Marks::of(m));
-                        m.rules_waiting = Some(Box::new(crate::RulesWaiting { folder: m.folder, rules, marked, binned, deferred: true, found }));
+                        m.rules_waiting = Some(Box::new(crate::RulesWaiting {
+                            folder: m.folder,
+                            rules,
+                            marked,
+                            binned,
+                            deferred: true,
+                            found,
+                            ..Default::default()
+                        }));
                     }
                     return ran;
                 }
@@ -3865,6 +3873,8 @@ impl Mailbox {
                 break;
             }
         }
+        // What the rules that acted named and put on, for those that wait.
+        let (named, added) = if waiting.is_empty() { Default::default() } else { (gathered.named.clone(), gathered.added.clone()) };
         self.list_categories(id, gathered);
         // Moved out of the account, it didn't arrive where it is now.
         let binned = !waiting.is_empty() && self.in_deleted_items(id);
@@ -3877,7 +3887,8 @@ impl Mailbox {
             m.rule_alert |= alert;
             if !waiting.is_empty() && m.unfetched {
                 let marked = Some(crate::Marks::of(m));
-                m.rules_waiting = Some(Box::new(crate::RulesWaiting { folder: m.folder, rules: waiting, marked, binned, ..Default::default() }));
+                let waits = crate::RulesWaiting { folder: m.folder, rules: waiting, marked, binned, named, added, ..Default::default() };
+                m.rules_waiting = Some(Box::new(waits));
             }
         }
         ran
@@ -3927,7 +3938,9 @@ impl Mailbox {
         // reach, as at Run Rules Now ([`Mailbox::rules_on`]).
         let mut cant_tell = false;
         let mut alert = false;
-        let mut gathered = Categorized::default();
+        // From what the rules that acted as it arrived named and put on (as a file kept them).
+        let carried = |names: &[String]| names.iter().take(MAX_CATEGORIES).cloned().collect();
+        let mut gathered = Categorized { named: carried(&waiting.named), added: carried(&waiting.added), copies: Vec::new() };
         for wait in waiting.rules.iter().take(MAX_RULES) {
             let Some(m) = self.message(id).filter(|m| m.account == account) else { break };
             let Some(mut rule) = self.rules.iter().find(|r| r.id == wait.rule && r.is_for(account)).cloned() else { continue };
@@ -4162,17 +4175,20 @@ impl Mailbox {
     /// Once a message's rules are done, wherever it and its copies are now, each name they named
     /// that it carries goes on as Categorize puts it on (#2171): in the spelling of that
     /// account's list, else joining the list in grey (a full one, or one read-only here, takes
-    /// none). A name the mail came with joins as it carries it and stays so; one a rule put on
-    /// takes the list's spelling. None of it counts as a change a rule made.
+    /// none). The list takes the rule's spelling, as Categorize puts on the name the owner gives,
+    /// never one a message came with, which its sender chose; a name the mail came with stays on
+    /// it as it came, and one a rule put on takes the list's spelling. None of it counts as a
+    /// change a rule made.
     fn list_categories(&mut self, id: Id, mut done: Categorized) {
         let mut seen = HashSet::new();
         done.named.retain(|c| seen.insert(category_key(c)));
         for (item, added) in std::iter::once((id, done.added)).chain(done.copies) {
             let Some(m) = self.message(item) else { continue };
             let account = m.account;
-            let carried: Vec<String> = done.named.iter().filter_map(|c| m.categories.iter().find(|h| same_category(h, c)).cloned()).collect();
-            for have in carried {
-                let Ok(spelling) = self.spell_category(account, &have) else { continue };
+            let carried: Vec<(&String, String)> =
+                done.named.iter().filter_map(|c| m.categories.iter().find(|h| same_category(h, c)).map(|have| (c, have.clone()))).collect();
+            for (named, have) in carried {
+                let Ok(spelling) = self.spell_category(account, named) else { continue };
                 if spelling != have
                     && added.iter().any(|a| same_category(a, &have))
                     && let Ok(m) = self.message_mut(item)
